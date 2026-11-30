@@ -1443,7 +1443,7 @@ This study therefore seeks to assess the knowledge and perception of neonatal ja
     $('btn-copy-draft').addEventListener('click', () => copyText(editor.value, 'Draft copied'));
 
     // ================= Backend (optional) =================
-    const API_BASE = ''; // e.g. 'http://localhost:3000'. Leave empty to use the free browser-only checks
+    const API_BASE = 'https://scholarcheck-server.onrender.com';
     async function api(path, body) {
       const r = await fetch(API_BASE + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
       if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'Server error ' + r.status);

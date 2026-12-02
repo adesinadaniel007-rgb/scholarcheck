@@ -472,7 +472,8 @@
     function updateStats(text) {
       const words = countWords(text);
       $('stat-words').textContent = words + ' words';
-      $('stat-chars').textContent = text.length + ' characters';$('stat-read').textContent = (words ? Math.max(1, Math.ceil(words / 200)) : 0) + ' min read';
+      $('stat-chars').textContent = text.length + ' characters';
+      $('stat-read').textContent = (words ? Math.max(1, Math.ceil(words / 200)) : 0) + ' min read';
       state.words = words;
     }
     function showHighlight(html) {
@@ -484,3 +485,1204 @@
     }
     function setText(t) { editor.value = t; updateStats(t); showPlainEditor(); }
     function markRan() { state.ranSinceEdit = true; hide($('stale-note')); }
+    function locate(start, end) {
+      showPlainEditor();
+      const full = editor.value;
+      editor.value = full.slice(0, end);
+      const h = editor.scrollHeight;
+      editor.value = full;
+      editor.scrollTop = Math.max(0, h - editor.clientHeight / 2);
+      editor.focus({ preventScroll: true });
+      editor.setSelectionRange(start, end);
+      editor.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+
+    editor.addEventListener('input', () => {
+      updateStats(editor.value);
+      if (state.ranSinceEdit) show($('stale-note'));
+    });
+    $('btn-show-editor').addEventListener('click', showPlainEditor);
+
+    $('btn-clear').addEventListener('click', () => {
+      setText('');
+      state.overlap = state.style = state.grammar = state.web = state.ai = null;
+      state.ranSinceEdit = false;
+      hide($('stale-note'));
+      ['overlap-results', 'style-results', 'grammar-results'].forEach(id => hide($(id)));
+      ['overlap-empty', 'style-empty', 'grammar-empty'].forEach(id => show($(id)));
+      hide($('btn-fix-safe'));
+    });
+
+    // ================= Tabs =================
+    let currentTab = 'overlap';
+    document.querySelectorAll('.tab-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('tab-active'));
+        btn.classList.add('tab-active');
+        document.querySelectorAll('.tab-panel').forEach(p => hide(p));
+        show($('panel-' + btn.dataset.tab));
+        currentTab = btn.dataset.tab;
+      });
+    });
+    document.addEventListener('keydown', e => {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+        e.preventDefault();
+        ({ overlap: runOverlap, sources: runSources, style: runStyle, grammar: () => runGrammar(), ai: runAi, web: runWeb, rewrite: runRewrite })[currentTab]();
+      }
+    });
+
+    // ================= Sample =================
+    const SAMPLE = `Neonatal jaundice is one of the most common conditions requiring medical attention in newborn babies. It is estimated that about 60% of term newborns and 80% of preterm babies develop jaundice in the first week of life. In Nigeria, a lot of mothers don't  recognise the early signs of jaundice and delay seeking care until the condition becomes severe.
+
+Due to the fact that severe hyperbilirubinaemia can lead to kernicterus , early detection is essential. Furthermore, health education given to mothers during antenatal visits has been shown to improve their knowledge and care-seeking behaviour. Moreover, nurses play a crucial role in teaching mothers how to check the skin and eyes of the baby in natural daylight.
+
+This study therefore seeks to assess the knowledge and perception of neonatal jaundice among mothers attending the the postnatal clinic in order to identify gaps that can be addressed through targeted health education.`;
+    const SAMPLE_SOURCE = `Jaundice is the most common condition that requires medical attention and hospital readmission in newborns. About 60% of term newborns and 80% of preterm babies develop jaundice in the first week of life. Severe hyperbilirubinaemia can lead to kernicterus, a form of brain damage, if it is not detected and treated early.`;
+
+    function loadSample() {
+      setText(SAMPLE);
+      state.sources = [{ label: 'Sample textbook extract', text: SAMPLE_SOURCE }];
+      renderSourceInputs();
+      $('src-query').value = 'neonatal jaundice maternal knowledge';
+      toast('Sample draft and source loaded');
+    }
+    $('btn-sample').addEventListener('click', loadSample);
+    $('btn-hero-sample').addEventListener('click', () => { loadSample(); $('workspace').scrollIntoView({ behavior: 'smooth' }); });
+    $('btn-hero-start').addEventListener('click', () => { $('workspace').scrollIntoView({ behavior: 'smooth' }); editor.focus({ preventScroll: true }); });
+
+    // ================= File reading =================
+    async function extractText(file) {
+      const name = file.name.toLowerCase();
+      if (name.endsWith('.txt') || file.type === 'text/plain') return await file.text();
+      if (name.endsWith('.pdf') || file.type === 'application/pdf') {
+        if (typeof pdfjsLib === 'undefined') throw new Error('PDF reader failed to load — check your connection');
+        const pdf = await pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise;
+        let text = '';
+        for (let i = 1; i <= pdf.numPages; i++) {
+          const content = await (await pdf.getPage(i)).getTextContent();
+          for (const item of content.items) text += item.str + (item.hasEOL ? '\n' : ' ');
+          text += '\n\n';
+        }
+        text = text.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n');
+        if (!text.trim()) throw new Error('No text found — this PDF may be a scanned image');
+        return text;
+      }
+      if (name.endsWith('.docx')) {
+        if (typeof mammoth === 'undefined') throw new Error('Word reader failed to load — check your connection');
+        return (await mammoth.extractRawText({ arrayBuffer: await file.arrayBuffer() })).value;
+      }
+      if (name.endsWith('.doc')) throw new Error('Old .doc files aren\'t supported — save it as .docx first');
+      throw new Error('Please use a .txt, .pdf or .docx file');
+    }
+
+    const dropZone = $('drop-zone'), fileInput = $('file-input');
+    dropZone.addEventListener('click', () => fileInput.click());
+    dropZone.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); fileInput.click(); } });
+    ['dragenter', 'dragover'].forEach(evt => dropZone.addEventListener(evt, e => { e.preventDefault(); dropZone.classList.add('drop-active'); }));
+    ['dragleave', 'drop'].forEach(evt => dropZone.addEventListener(evt, e => { e.preventDefault(); dropZone.classList.remove('drop-active'); }));
+    dropZone.addEventListener('drop', e => { const f = e.dataTransfer.files[0]; if (f) loadDraftFile(f); });
+    fileInput.addEventListener('change', () => { const f = fileInput.files[0]; fileInput.value = ''; if (f) loadDraftFile(f); });
+
+    async function loadDraftFile(file) {
+      try {
+        setText((await extractText(file)).trim());
+        if (state.ranSinceEdit) show($('stale-note'));
+        toast('File loaded');
+      } catch (err) { console.error(err); toast(err.message || 'Could not read file', true); }
+    }
+
+    // ================= Source Overlap =================
+    function renderSourceInputs() {
+      const wrap = $('sources-input');
+      wrap.innerHTML = '';
+      state.sources.forEach((s, i) => {
+        const box = document.createElement('div');
+        box.className = 'border border-slate-200 rounded-xl p-3 bg-slate-50';
+        box.innerHTML = `
+          <div class="flex items-center gap-2 mb-2">
+            <input class="src-label flex-1 min-w-0 text-sm font-medium bg-white border border-slate-200 rounded-lg px-2.5 py-1.5" placeholder="Source name (e.g. Okafor 2021)">
+            <span class="src-words text-xs text-slate-400 whitespace-nowrap"></span>
+            <button class="src-remove text-xs text-rose-500 hover:underline px-1">Remove</button>
+          </div>
+          <textarea class="src-text w-full text-sm bg-white border border-slate-200 rounded-lg px-3 py-2 leading-relaxed" rows="4" placeholder="Paste the text of this source…"></textarea>`;
+        const label = box.querySelector('.src-label'), ta = box.querySelector('.src-text'), wc = box.querySelector('.src-words');
+        label.value = s.label; ta.value = s.text; wc.textContent = countWords(s.text) + ' words';
+        label.addEventListener('input', () => { s.label = label.value; });
+        ta.addEventListener('input', () => { s.text = ta.value; wc.textContent = countWords(ta.value) + ' words'; });
+        box.querySelector('.src-remove').addEventListener('click', () => {
+          state.sources.splice(i, 1);
+          if (!state.sources.length) state.sources.push({ label: 'Source 1', text: '' });
+          renderSourceInputs();
+        });
+        wrap.appendChild(box);
+      });
+    }
+    $('btn-add-source').addEventListener('click', () => {
+      state.sources.push({ label: 'Source ' + (state.sources.length + 1), text: '' });
+      renderSourceInputs();
+    });
+    $('btn-upload-source').addEventListener('click', () => $('source-file').click());
+    $('source-file').addEventListener('change', async () => {
+      const f = $('source-file').files[0]; $('source-file').value = '';
+      if (!f) return;
+      try {
+        const text = (await extractText(f)).trim();
+        const label = f.name.replace(/\.[^.]+$/, '');
+        const last = state.sources[state.sources.length - 1];
+        if (last && !last.text.trim()) { last.text = text; last.label = label; }
+        else state.sources.push({ label, text });
+        renderSourceInputs();
+        toast('Source added');
+      } catch (err) { toast(err.message || 'Could not read file', true); }
+    });
+
+    function quotedRanges(text) {
+      const ranges = []; let open = -1, closeChar = '';
+      for (let i = 0; i < text.length; i++) {
+        const c = text[i];
+        if (open < 0) {
+          if (c === '“') { open = i; closeChar = '”'; }
+          else if (c === '"') { open = i; closeChar = '"'; }
+        } else if (c === closeChar) { ranges.push([open, i]); open = -1; }
+        else if (c === '\n' && text[i + 1] === '\n') open = -1; // an unclosed quote shouldn't swallow the next paragraph
+      }
+      return ranges;
+    }
+
+    const NGRAM = 6;
+    function runOverlap() {
+      const text = editor.value;
+      const tokens = tokenize(text);
+      if (tokens.length < 20) return toast('Please enter at least 20 words', true);
+      const sources = state.sources.filter(s => s.text.trim());
+      if (!sources.length) return toast('Paste or upload at least one source first', true);
+
+      const gramMap = new Map();
+      sources.forEach((s, si) => {
+        const st = tokenize(s.text).map(t => t.w);
+        for (let i = 0; i + NGRAM <= st.length; i++) {
+          const key = st.slice(i, i + NGRAM).join(' ');
+          if (!gramMap.has(key)) gramMap.set(key, si);
+        }
+      });
+
+      const quotes = $('ignore-quotes').checked ? quotedRanges(text) : [];
+      const quoted = tokens.map(t => quotes.some(([a, b]) => t.start > a && t.start < b));
+      const cover = new Array(tokens.length).fill(-1);
+      for (let i = 0; i + NGRAM <= tokens.length; i++) {
+        let key = tokens[i].w;
+        for (let j = 1; j < NGRAM; j++) key += ' ' + tokens[i + j].w;
+        const si = gramMap.get(key);
+        if (si !== undefined) for (let j = i; j < i + NGRAM; j++) if (cover[j] < 0) cover[j] = si;
+      }
+
+      const passages = []; let cur = null;
+      tokens.forEach((t, i) => {
+        if (cover[i] >= 0 && !quoted[i]) {
+          if (cur && cur.endIdx === i - 1) { cur.endIdx = i; cur.end = t.end; cur.src.add(cover[i]); }
+          else { cur = { startIdx: i, endIdx: i, start: t.start, end: t.end, src: new Set([cover[i]]) }; passages.push(cur); }
+        }
+      });
+
+      const counted = quoted.filter(q => !q).length || 1;
+      const covered = cover.filter((c, i) => c >= 0 && !quoted[i]).length;
+      const pct = Math.round(covered / counted * 100);
+      const labelOf = i => (sources[i].label || '').trim() || `Source ${i + 1}`;
+      const perSource = sources.map((s, i) => ({ label: labelOf(i), words: cover.filter((c, k) => c === i && !quoted[k]).length }));
+
+      state.overlap = {
+        text, pct, covered, counted, quotesIgnored: quotes.length > 0,
+        perSource,
+        passages: passages.map(p => ({ start: p.start, end: p.end, text: text.slice(p.start, p.end), words: p.endIdx - p.startIdx + 1, sources: [...p.src].map(labelOf) }))
+      };
+
+      const color = pct < 10 ? '#10b981' : pct < 25 ? '#f59e0b' : '#e11d48';
+      $('overlap-gauge').style.strokeDashoffset = 100 - Math.min(100, pct);
+      $('overlap-gauge').setAttribute('stroke', color);
+      $('overlap-score').textContent = pct + '%';
+
+      const quoteNote = state.overlap.quotesIgnored ? ', not counting quoted text' : '';
+      $('overlap-summary').textContent = covered
+        ? `${covered} of ${counted} words (${pct}%${quoteNote}) are in runs of ${NGRAM}+ words copied from your sources. Rewrite each highlighted passage in your own words, or put it in quotation marks and cite it.`
+        : `No copied runs of ${NGRAM}+ words found${quoteNote}. Remember this only checks against the sources you added.`;
+      $('overlap-bysource').innerHTML = perSource.filter(s => s.words).map(s =>
+        `<span class="text-xs px-2.5 py-1 bg-rose-50 text-rose-700 rounded-full">${esc(s.label)}: ${s.words} words</span>`).join('');
+
+      $('overlap-passages').innerHTML = state.overlap.passages.map((p, i) => `
+        <div class="border border-slate-200 rounded-xl p-3.5">
+          <div class="flex items-center justify-between gap-3 mb-1.5">
+            <div class="text-xs text-slate-500">${p.words} words · from ${esc(p.sources.join(', '))}</div>
+            <span class="flex gap-1.5"><button data-src="ov" data-i="${i}" class="pr-btn text-xs px-2.5 py-1 bg-emerald-600 text-white rounded-lg whitespace-nowrap">Rewrite</button><button data-p="${i}" class="ov-find text-xs px-2.5 py-1 bg-slate-100 hover:bg-slate-200 rounded-lg whitespace-nowrap">Find in draft</button></span>
+          </div>
+          <div class="text-sm text-slate-800 leading-relaxed"><mark class="hl-copy">${esc(trunc(p.text, 320))}</mark></div>
+          <div class="pr-out"></div>
+        </div>`).join('');
+
+      if (passages.length) showHighlight(highlightRanges(text, state.overlap.passages.map(p => ({ start: p.start, end: p.end, cls: 'hl-copy', title: 'Matches ' + p.sources.join(', ') }))));
+      else showPlainEditor();
+
+      hide($('overlap-empty')); show($('overlap-results'));
+      markRan(); saveHistory();
+    }
+    $('btn-run-overlap').addEventListener('click', runOverlap);
+    $('overlap-passages').addEventListener('click', e => {
+      const btn = e.target.closest('.ov-find'); if (!btn || !state.overlap) return;
+      const p = state.overlap.passages[+btn.dataset.p];
+      if (editor.value !== state.overlap.text) return toast('Your draft changed — re-run the check', true);
+      locate(p.start, p.end);
+    });
+
+    // ================= Find Sources =================
+    const STOP = new Set('the and for that with this from were was are have has had been being which their there these those into than then them they will would could should also such more most other some only over very can may might must about after before between during under within without while where when what who whom whose why how not but all any each both its our your his her him she you one two three study studies result results among however therefore thus using used use based well due per via furthermore moreover addition order fact likely including include includes towards toward around through upon been seeks'.split(' '));
+    function keywords(text, n = 6) {
+      const freq = new Map();
+      for (const t of tokenize(text)) {
+        if (t.w.length < 4 || STOP.has(t.w) || /^\d+$/.test(t.w)) continue;
+        freq.set(t.w, (freq.get(t.w) || 0) + 1);
+      }
+      return [...freq.entries()].sort((a, b) => b[1] - a[1]).slice(0, n).map(e => e[0]);
+    }
+    async function fetchJSON(url, ms = 15000) {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), ms);
+      try {
+        const res = await fetch(url, { signal: ctrl.signal });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        return await res.json();
+      } finally { clearTimeout(timer); }
+    }
+    function splitName(full) {
+      const parts = cleanText(full).split(' ').filter(Boolean);
+      if (parts.length < 2) return { family: parts[0] || '', given: '' };
+      const family = parts.pop();
+      return { family, given: parts.join(' ') };
+    }
+    function fromCrossref(item) {
+      const dp = item.issued?.['date-parts']?.[0]?.[0] || item['published-print']?.['date-parts']?.[0]?.[0] || item['published-online']?.['date-parts']?.[0]?.[0];
+      return {
+        title: cleanText(item.title?.[0]) || 'Untitled',
+        authors: (item.author || []).map(a => a.family ? { family: cleanText(a.family), given: cleanText(a.given || '') } : { family: cleanText(a.name || ''), given: '' }).filter(a => a.family),
+        year: dp || '',
+        journal: cleanText(item['container-title']?.[0] || ''),
+        volume: item.volume || '', issue: item.issue || '',
+        pages: (item.page || '').replace('-', '–'),
+        doi: (item.DOI || '').toLowerCase(),
+        abstract: cleanText(item.abstract || ''),
+        via: 'Crossref'
+      };
+    }
+    async function searchCrossref(q) {
+      const url = `https://api.crossref.org/works?query=${encodeURIComponent(q)}&rows=8&filter=type:journal-article&select=DOI,title,author,issued,published-print,published-online,container-title,volume,issue,page,abstract`;
+      const data = await fetchJSON(url);
+      return (data.message?.items || []).map(fromCrossref);
+    }
+    function rebuildAbstract(inv) {
+      if (!inv) return '';
+      const words = [];
+      for (const [w, pos] of Object.entries(inv)) for (const p of pos) words[p] = w;
+      return words.filter(Boolean).join(' ');
+    }
+    async function searchOpenAlex(q) {
+      const url = `https://api.openalex.org/works?search=${encodeURIComponent(q)}&per-page=8&filter=type:article`;
+      const data = await fetchJSON(url);
+      return (data.results || []).map(w => {
+        const b = w.biblio || {};
+        return {
+          title: cleanText(w.display_name || w.title) || 'Untitled',
+          authors: (w.authorships || []).map(a => splitName(a.author?.display_name || '')).filter(a => a.family),
+          year: w.publication_year || '',
+          journal: cleanText(w.primary_location?.source?.display_name || ''),
+          volume: b.volume || '', issue: b.issue || '',
+          pages: b.first_page ? b.first_page + (b.last_page && b.last_page !== b.first_page ? '–' + b.last_page : '') : '',
+          doi: (w.doi || '').replace(/^https?:\/\/(dx\.)?doi\.org\//i, '').toLowerCase(),
+          abstract: rebuildAbstract(w.abstract_inverted_index),
+          via: 'OpenAlex'
+        };
+      });
+    }
+    function relevance(qWords, r) {
+      if (!qWords.length) return 0;
+      const hay = new Set(tokenize(r.title + ' ' + r.abstract).map(t => t.w));
+      return qWords.filter(w => hay.has(w)).length / qWords.length;
+    }
+
+    // ---- Citation formats ----
+    function initials(given) {
+      return given.split(/\s+/).filter(Boolean).map(p => p.split('-').map(x => x[0] ? x[0].toUpperCase() + '.' : '').join('-')).join(' ');
+    }
+    const inv = a => a.given ? `${a.family}, ${a.given}` : a.family;
+    const fwd = a => a.given ? `${a.given} ${a.family}` : a.family;
+    function fmtAPA(r) {
+      const au = r.authors, f = a => a.given ? `${a.family}, ${initials(a.given)}` : a.family;
+      let a = '';
+      if (au.length === 1) a = f(au[0]);
+      else if (au.length > 1 && au.length <= 20) a = au.slice(0, -1).map(f).join(', ') + ', & ' + f(au[au.length - 1]);
+      else if (au.length > 20) a = au.slice(0, 19).map(f).join(', ') + ', . . . ' + f(au[au.length - 1]);
+      const year = r.year || 'n.d.';
+      let s = a ? `${a} (${year}). ${endPunct(r.title)}` : `${endPunct(r.title)} (${year}).`;
+      if (r.journal) {
+        s += ` ${r.journal}`;
+        if (r.volume) s += `, ${r.volume}`;
+        if (r.issue) s += `(${r.issue})`;
+        if (r.pages) s += `, ${r.pages}`;
+        s += '.';
+      }
+      if (r.doi) s += ` https://doi.org/${r.doi}`;
+      return s;
+    }
+    function fmtMLA(r) {
+      const au = r.authors; let a = '';
+      if (au.length === 1) a = inv(au[0]);
+      else if (au.length === 2) a = `${inv(au[0])}, and ${fwd(au[1])}`;
+      else if (au.length > 2) a = `${inv(au[0])}, et al`;
+      let s = (a ? endPunct(a) + ' ' : '') + `“${endPunct(r.title)}”`;
+      const parts = [];
+      if (r.journal) parts.push(r.journal);
+      if (r.volume) parts.push(`vol. ${r.volume}`);
+      if (r.issue) parts.push(`no. ${r.issue}`);
+      if (r.year) parts.push(String(r.year));
+      if (r.pages) parts.push(`pp. ${r.pages}`);
+      if (parts.length) s += ' ' + parts.join(', ') + '.';
+      if (r.doi) s += ` https://doi.org/${r.doi}.`;
+      return s;
+    }
+    function fmtChicago(r) {
+      const au = r.authors; let a = '';
+      if (au.length === 1) a = inv(au[0]);
+      else if (au.length > 1 && au.length <= 10) a = inv(au[0]) + (au.length > 2 ? ', ' + au.slice(1, -1).map(fwd).join(', ') + ',' : '') + ' and ' + fwd(au[au.length - 1]);
+      else if (au.length > 10) a = inv(au[0]) + ', ' + au.slice(1, 7).map(fwd).join(', ') + ', et al';
+      let s = (a ? endPunct(a) + ' ' : '') + `${r.year || 'n.d.'}. “${endPunct(r.title)}”`;
+      if (r.journal) {
+        s += ` ${r.journal}`;
+        if (r.volume) s += ` ${r.volume}`;
+        if (r.issue) s += ` (${r.issue})`;
+        if (r.pages) s += `: ${r.pages}`;
+        s += '.';
+      }
+      if (r.doi) s += ` https://doi.org/${r.doi}.`;
+      return s;
+    }
+    function fmtVancouver(r) {
+      const f = a => a.family + (a.given ? ' ' + initials(a.given).replace(/[.\s-]/g, '') : '');
+      let au = r.authors.slice(0, 6).map(f).join(', ');
+      if (r.authors.length > 6) au += ', et al';
+      let s = (au ? au + '. ' : '') + endPunct(r.title);
+      if (r.journal) {
+        s += ` ${r.journal}. ${r.year || ''}`;
+        if (r.volume) s += `;${r.volume}`;
+        if (r.issue) s += `(${r.issue})`;
+        if (r.pages) s += `:${String(r.pages).replace('–', '-')}`;
+        s += '.';
+      } else if (r.year) s += ` ${r.year}.`;
+      if (r.doi) s += ` doi:${r.doi}`;
+      return s;
+    }
+    function fmt(r, style = state.citeStyle) {
+      return ({ apa: fmtAPA, mla: fmtMLA, chicago: fmtChicago, vancouver: fmtVancouver }[style] || fmtAPA)(r);
+    }
+    const refKey = r => (r.doi || r.title).toLowerCase();
+
+    function renderResults() {
+      const box = $('src-results');
+      if (!state.results.length) { box.innerHTML = ''; return; }
+      hide($('src-empty'));
+      const saved = new Set(state.refs.map(refKey));
+      box.innerHTML = state.results.map((r, i) => {
+        const rel = r.rel == null ? '' : r.rel >= 0.7 ? ['High match', 'bg-emerald-50 text-emerald-700'] : r.rel >= 0.4 ? ['Partial match', 'bg-amber-50 text-amber-700'] : ['Loose match', 'bg-slate-100 text-slate-600'];
+        const authors = r.authors.length ? r.authors.slice(0, 3).map(fwd).join(', ') + (r.authors.length > 3 ? ' et al.' : '') : 'Unknown authors';
+        const isSaved = saved.has(refKey(r));
+        return `
+        <div class="border border-slate-200 rounded-xl p-4">
+          <div class="flex justify-between gap-3">
+            <div class="min-w-0">
+              <div class="font-medium text-slate-900 text-sm leading-snug">${esc(r.title)}</div>
+              <div class="text-xs text-slate-500 mt-1">${esc(authors)} · ${esc(r.year || 'n.d.')}${r.journal ? ' · ' + esc(r.journal) : ''}</div>
+            </div>
+            ${rel ? `<span class="text-[11px] font-medium px-2 py-1 rounded-full h-fit whitespace-nowrap ${rel[1]}">${rel[0]}</span>` : ''}
+          </div>
+          ${r.abstract ? `<p class="text-xs text-slate-500 mt-2 leading-relaxed">${esc(trunc(r.abstract, 240))}</p>` : ''}
+          <div class="mt-3 text-xs bg-slate-50 border border-slate-100 rounded-lg p-2.5 text-slate-700 break-words">${esc(fmt(r))}</div>
+          <div class="mt-3 flex flex-wrap gap-2">
+            ${r.doi ? `<a href="https://doi.org/${encodeURI(r.doi)}" target="_blank" rel="noopener" class="text-xs px-2.5 py-1 bg-slate-100 hover:bg-slate-200 rounded-lg">Open paper</a>` : ''}
+            <button data-r="${i}" data-act="copy" class="text-xs px-2.5 py-1 bg-sky-50 hover:bg-sky-100 text-sky-700 rounded-lg">Copy reference</button>
+            <button data-r="${i}" data-act="add" ${isSaved ? 'disabled' : ''} class="text-xs px-2.5 py-1 rounded-lg ${isSaved ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-900 text-white hover:bg-slate-800'}">${isSaved ? '✓ In your list' : '+ Add to list'}</button>
+            <span class="text-[11px] text-slate-400 self-center ml-auto">via ${esc(r.via)}</span>
+          </div>
+        </div>`;
+      }).join('');
+    }
+    $('src-results').addEventListener('click', e => {
+      const btn = e.target.closest('button[data-r]'); if (!btn) return;
+      const r = state.results[+btn.dataset.r]; if (!r) return;
+      if (btn.dataset.act === 'copy') copyText(fmt(r), 'Reference copied');
+      else if (btn.dataset.act === 'add') {
+        if (!state.refs.some(x => refKey(x) === refKey(r))) {
+          const { rel, ...clean } = r;
+          state.refs.push(clean); store.set('sc_refs', state.refs);
+        }
+        renderRefs(); renderResults(); toast('Added to your reference list');
+      }
+    });
+
+    function sortedRefs() {
+      if (state.citeStyle === 'vancouver') return state.refs.map((r, i) => ({ r, i }));
+      return state.refs.map((r, i) => ({ r, i })).sort((a, b) => fmt(a.r).localeCompare(fmt(b.r)));
+    }
+    function refListText() {
+      return sortedRefs().map((x, n) => (state.citeStyle === 'vancouver' ? `${n + 1}. ` : '') + fmt(x.r)).join('\n\n');
+    }
+    function renderRefs() {
+      $('ref-count').textContent = `(${state.refs.length})`;
+      $('ref-list').innerHTML = state.refs.length
+        ? sortedRefs().map((x, n) => `
+          <div class="flex gap-3 items-start border border-slate-200 rounded-xl p-3">
+            <div class="text-sm text-slate-700 flex-1 break-words">${state.citeStyle === 'vancouver' ? (n + 1) + '. ' : ''}${esc(fmt(x.r))}</div>
+            <button data-ref="${x.i}" class="text-xs text-rose-500 hover:underline shrink-0">Remove</button>
+          </div>`).join('')
+        : '<p class="text-sm text-slate-400">Add papers from your search results. They\'re saved on this device and formatted in the style you pick above.</p>';
+    }
+    $('ref-list').addEventListener('click', e => {
+      const btn = e.target.closest('button[data-ref]'); if (!btn) return;
+      state.refs.splice(+btn.dataset.ref, 1); store.set('sc_refs', state.refs);
+      renderRefs(); renderResults();
+    });
+    $('btn-copy-refs').addEventListener('click', () => state.refs.length ? copyText(refListText(), 'Reference list copied') : toast('Your list is empty', true));
+    $('btn-clear-refs').addEventListener('click', () => {
+      if (!state.refs.length || !confirm('Remove all references from your list?')) return;
+      state.refs = []; store.set('sc_refs', []); renderRefs(); renderResults();
+    });
+    $('cite-style').addEventListener('change', () => {
+      state.citeStyle = $('cite-style').value; store.set('sc_cite_style', state.citeStyle);
+      renderResults(); renderRefs();
+    });
+    $('btn-suggest').addEventListener('click', () => {
+      const kw = keywords(editor.value);
+      if (kw.length < 2) return toast('Add more text to your draft first', true);
+      $('src-query').value = kw.join(' ');
+      toast('Keywords added — edit them if needed, then search');
+    });
+
+    async function runSources() {
+      let q = $('src-query').value.trim();
+      if (!q) {
+        const kw = keywords(editor.value);
+        if (kw.length < 2) return toast('Type some keywords to search for', true);
+        q = kw.join(' '); $('src-query').value = q;
+      }
+      hide($('src-empty')); $('src-results').innerHTML = ''; $('src-status').textContent = '';
+      show($('src-loading'));
+      const [cr, oa] = await Promise.allSettled([searchCrossref(q), searchOpenAlex(q)]);
+      hide($('src-loading'));
+      const status = [], all = [];
+      [['Crossref', cr], ['OpenAlex', oa]].forEach(([name, r]) => {
+        if (r.status === 'fulfilled') { status.push(`${name}: ${r.value.length} results`); all.push(...r.value); }
+        else status.push(`${name}: couldn't connect`);
+      });
+      if (cr.status === 'rejected' && oa.status === 'rejected') {
+        $('src-status').textContent = 'Couldn\'t reach either database. Check your internet connection and try again.';
+        show($('src-empty')); return;
+      }
+      const qWords = tokenize(q).map(t => t.w).filter(w => w.length > 2 && !STOP.has(w));
+      const seen = new Set(), list = [];
+      for (const r of all) {
+        const k = refKey(r);
+        if (seen.has(k)) continue;
+        seen.add(k); r.rel = relevance(qWords, r); list.push(r);
+      }
+      list.sort((a, b) => b.rel - a.rel || (Number(b.year) || 0) - (Number(a.year) || 0));
+      state.results = list.slice(0, 12);
+      $('src-status').textContent = status.join(' · ');
+      if (!state.results.length) { $('src-status').textContent += ' — no papers found. Try fewer or different keywords.'; show($('src-empty')); }
+      renderResults();
+    }
+    $('btn-run-sources').addEventListener('click', runSources);
+    $('src-query').addEventListener('keydown', e => { if (e.key === 'Enter') runSources(); });
+
+    async function lookupDOI() {
+      const doi = $('doi-input').value.trim().replace(/^https?:\/\/(dx\.)?doi\.org\//i, '').replace(/^doi:\s*/i, '');
+      if (!/^10\.\d{4,9}\/\S+$/.test(doi)) return toast('That doesn\'t look like a DOI — it should start with 10.', true);
+      hide($('src-empty')); show($('src-loading')); $('src-results').innerHTML = '';
+      try {
+        const data = await fetchJSON(`https://api.crossref.org/works/${encodeURIComponent(doi)}`);
+        state.results = [{ ...fromCrossref(data.message), rel: null }];
+        $('src-status').textContent = 'Found via Crossref';
+        renderResults();
+      } catch (e) {
+        $('src-status').textContent = 'That DOI wasn\'t found on Crossref (or the connection failed).';
+        show($('src-empty'));
+      } finally { hide($('src-loading')); }
+    }
+    $('btn-doi').addEventListener('click', lookupDOI);
+    $('doi-input').addEventListener('keydown', e => { if (e.key === 'Enter') lookupDOI(); });
+
+    // ================= Style =================
+    function syllables(w) {
+      w = w.toLowerCase().replace(/[^a-z]/g, '');
+      if (!w) return 0;
+      if (w.length <= 3) return 1;
+      w = w.replace(/(?:[^laeiouy]es|ed|[^laeiouy]e)$/, '').replace(/^y/, '');
+      const m = w.match(/[aeiouy]{1,2}/g);
+      return Math.max(1, m ? m.length : 1);
+    }
+    const PASSIVE = /\b(?:am|is|are|was|were|be|been|being)\s+(?:\w+ly\s+)?(?:\w+ed|shown|given|made|taken|found|seen|done|known|used|written|chosen|drawn|held|kept|led|paid|sent|told|understood|thought|brought|built|caught|taught|sold|spent)\b/gi;
+    const TRANSITIONS = ['furthermore', 'moreover', 'additionally', 'in addition', 'however', 'therefore', 'thus', 'hence', 'consequently', 'in conclusion', 'overall', 'notably', 'importantly', 'in summary', 'ultimately', 'nevertheless'];
+
+    function runStyle() {
+      const text = editor.value;
+      const words = tokenize(text);
+      if (words.length < 30) return toast('Enter at least 30 words for style analysis', true);
+      const sents = splitSentences(text).filter(s => tokenize(s.text).length >= 3);
+      const lens = sents.map(s => tokenize(s.text).length);
+      const n = lens.length || 1;
+      const avg = lens.reduce((a, b) => a + b, 0) / n;
+      const sd = Math.sqrt(lens.reduce((a, b) => a + (b - avg) ** 2, 0) / n);
+      const syl = words.reduce((a, t) => a + syllables(t.w), 0);
+      const wps = words.length / n, spw = syl / words.length;
+      const ease = Math.round(Math.max(0, Math.min(100, 206.835 - 1.015 * wps - 84.6 * spw)));
+      const grade = Math.max(0, Math.round(0.39 * wps + 11.8 * spw - 15.59));
+      const easeLabel = ease >= 50 ? 'Fairly easy' : ease >= 30 ? 'Typical academic' : ease >= 15 ? 'Dense' : 'Very dense';
+      const passive = (text.match(PASSIVE) || []).length;
+      const passivePct = Math.round(Math.min(1, passive / n) * 100);
+
+      const findings = [];
+      const long = sents.filter((s, i) => lens[i] > 35);
+      if (long.length) findings.push({ level: 'warn', title: `${long.length} long sentence${long.length > 1 ? 's' : ''} (35+ words) — highlighted in your draft`, detail: 'Long sentences are harder to follow. Try splitting them at "and", "which" or a semicolon.' });
+      if (n >= 5 && sd < 4) findings.push({ level: 'info', title: 'Sentence lengths are very even', detail: `Most sentences are about ${Math.round(avg)} words long. Mixing short and long sentences makes writing easier to read.` });
+      const tcounts = TRANSITIONS.map(t => [t, (text.match(new RegExp('\\b' + t.replace(/ /g, '\\s+') + '\\b', 'gi')) || []).length]).filter(x => x[1] > 0).sort((a, b) => b[1] - a[1]);
+      const ttotal = tcounts.reduce((a, x) => a + x[1], 0);
+      if (tcounts.some(x => x[1] >= 3) || (n >= 6 && ttotal / n > 0.5)) {
+        findings.push({ level: 'warn', title: 'Transition words repeated', detail: tcounts.slice(0, 5).map(x => `“${x[0]}” ×${x[1]}`).join(', ') + '. Vary them or cut some — many sentences don\'t need one.' });
+      }
+      const openers = {};
+      sents.forEach(s => { const w = tokenize(s.text)[0]?.w; if (w) openers[w] = (openers[w] || 0) + 1; });
+      const top = Object.entries(openers).sort((a, b) => b[1] - a[1])[0];
+      if (top && n >= 6 && top[1] >= 3 && top[1] / n >= 0.25) findings.push({ level: 'info', title: `${top[1]} sentences start with “${top[0]}”`, detail: 'Starting many sentences the same way makes text feel repetitive.' });
+      if (ease < 15) findings.push({ level: 'warn', title: 'Hard to read', detail: 'Reading ease is very low — usually caused by long sentences. Shortening sentences helps most; technical terms are fine.' });
+      if (n >= 5 && passivePct > 50) findings.push({ level: 'info', title: 'Lots of passive voice', detail: 'That\'s normal in methodology sections. Elsewhere, active voice usually reads more clearly.' });
+      if (!findings.length) findings.push({ level: 'good', title: 'No major style issues', detail: 'Sentence length, variety and transitions look fine.' });
+
+      state.style = { longCount: long.length, text, words: words.length, sentences: n, avg: Math.round(avg), ease, easeLabel, grade, passivePct, findings };
+
+      const metric = (label, value, sub = '') => `<div class="bg-slate-50 rounded-xl p-3 text-center"><div class="text-lg font-bold text-slate-900">${value}</div><div class="text-xs text-slate-500">${label}</div>${sub ? `<div class="text-[11px] text-slate-400 mt-0.5">${sub}</div>` : ''}</div>`;
+      $('style-metrics').innerHTML =
+        metric('Words', words.length) + metric('Sentences', n) + metric('Avg sentence', Math.round(avg) + ' words', 'Aim for 15–25') +
+        metric('Reading ease', ease + '/100', easeLabel) + metric('Grade level', grade, 'US school grade') + metric('Passive', passivePct + '%', 'of sentences');
+      const tone = { warn: 'bg-amber-50 border-amber-200 text-amber-900', info: 'bg-sky-50 border-sky-100 text-sky-900', good: 'bg-emerald-50 border-emerald-200 text-emerald-900' };
+      $('style-findings').innerHTML = findings.map(f => `<div class="p-3 rounded-xl border text-sm ${tone[f.level]}"><div class="font-semibold">${esc(f.title)}</div><div class="mt-0.5 opacity-90">${esc(f.detail)}</div></div>`).join('');
+
+      if (long.length) showHighlight(highlightRanges(text, long.map(s => ({ start: s.start, end: s.end, cls: 'hl-long', title: tokenize(s.text).length + ' words' }))));
+      else showPlainEditor();
+      hide($('style-empty')); show($('style-results'));
+      markRan(); saveHistory();
+    }
+    $('btn-run-style').addEventListener('click', runStyle);
+
+    // ================= Grammar =================
+    const WORDY = [
+      [/\bin order to\b/gi, 'to'], [/\bdue to the fact that\b/gi, 'because'], [/\bowing to the fact that\b/gi, 'because'],
+      [/\bin spite of the fact that\b/gi, 'although'], [/\bdespite the fact that\b/gi, 'although'], [/\bat this point in time\b/gi, 'now'],
+      [/\bat the present time\b/gi, 'currently'], [/\bprior to\b/gi, 'before'], [/\bwith regard to\b/gi, 'regarding'],
+      [/\bin the event that\b/gi, 'if'], [/\bfor the purpose of\b/gi, 'for'], [/\bha(?:s|ve) the ability to\b/gi, 'can'],
+      [/\bin close proximity to\b/gi, 'near'], [/\bthe majority of\b/gi, 'most'], [/\ba large number of\b/gi, 'many']
+    ];
+    const INFORMAL = [
+      [/\b(?:a lot of|lots of)\b/gi, 'Use “many” (countable) or “much” (uncountable)'],
+      [/\b(?:kind of|sort of)\b/gi, 'Use “somewhat” — or “type of” if that\'s what you mean'],
+      [/\bstuff\b/gi, 'Name the specific thing (e.g. “materials”, “items”)'],
+      [/\bguys\b/gi, 'Use “people” or “participants”'],
+      [/\b(?:gonna|wanna|gotta)\b/gi, 'Too informal for academic writing'],
+      [/\b(?:really|very|so|super) (?:good|bad|big|nice|important)\b/gi, 'Use a more precise word']
+    ];
+    const CONTRACTIONS = {
+      "don't": 'do not', "doesn't": 'does not', "didn't": 'did not', "can't": 'cannot', "won't": 'will not', "isn't": 'is not',
+      "aren't": 'are not', "wasn't": 'was not', "weren't": 'were not', "couldn't": 'could not', "shouldn't": 'should not',
+      "wouldn't": 'would not', "haven't": 'have not', "hasn't": 'has not', "hadn't": 'had not', "they're": 'they are',
+      "we're": 'we are', "you're": 'you are', "let's": 'let us', "i'm": 'I am', "i've": 'I have', "we've": 'we have',
+      "they've": 'they have', "it's": null, "there's": null
+    };
+    function startsWithVowelSound(word) {
+      const w = word.toLowerCase();
+      if (word.length <= 5 && /^[A-Z]+$/.test(word)) return /^[AEFHILMNORSX]/.test(word); // acronyms: an HIV, a UTI, an ECG
+      if (/^(hour|honest|honou?r|heir)/.test(w)) return true;
+      if (/^(uni|use|usu|uti|ure|uro|eu|ewe|one|once|ubiq)/.test(w)) return false;
+      return /^[aeiou]/.test(w);
+    }
+    const ROMAN_CONTEXT = /(?:type|phase|class|grade|stage|chapter|table|figure|appendix|section|part|step|level|war)\s+$/i;
+
+    function analyzeGrammar(text) {
+      const issues = [];
+      const add = (type, index, original, replacement, note, safe = false) => issues.push({ type, index, length: original.length, original, replacement, note, safe });
+
+      scan(text, / {2,}/g, m => { if (m.index > 0 && text[m.index - 1] !== '\n') add('Spacing', m.index, m[0], ' ', 'Use a single space', true); });
+      scan(text, / +([,.;:!?])(?![.\d])/g, m => add('Punctuation', m.index, m[0], m[1], 'Remove the space before the punctuation mark', true));
+      scan(text, /[,;:](?=[A-Za-z])/g, m => add('Punctuation', m.index, m[0], m[0] + ' ', 'Add a space after the punctuation mark', true));
+      scan(text, /([a-z]{2,})\.(?=[A-Z][a-z])/g, m => add('Punctuation', m.index + m[1].length, '.', '. ', 'Add a space after the full stop', true));
+
+      scan(text, /\b([A-Za-z]+)([ \t]+)\1\b/gi, m => {
+        const ok = ['had', 'that'].includes(m[1].toLowerCase());
+        add('Repeated word', m.index, m[0], m[1], ok ? `“${m[0]}” can be correct — check the sentence` : `Remove the repeated “${m[1]}”`, !ok);
+      });
+
+      scan(text, /(^|[\s(“"])i(?=[\s,;:!?)]|['’](?:m|ve|ll|d)\b)/g, m => add('Capitalisation', m.index + m[1].length, 'i', 'I', 'Capitalise “I”', true));
+      scan(text, /([.!?]["”’)]?\s+)([a-z])/g, m => {
+        if (ABBR.test(text.slice(Math.max(0, m.index - 8), m.index + 1))) return;
+        add('Capitalisation', m.index + m[1].length, m[2], m[2].toUpperCase(), 'Start the sentence with a capital letter');
+      });
+
+      const SKIP_AFTER = new Set(['and', 'or', 'is', 'was', 'are', 'of', 'to', 'in', 'on', 'the', 'b', 'c']);
+      scan(text, /\b(a|an|A|An)\s+([A-Za-z][A-Za-z-]*)/g, m => {
+        const art = m[1], word = m[2];
+        if (word.length < 2 || SKIP_AFTER.has(word.toLowerCase())) return;
+        const vowel = startsWithVowelSound(word);
+        if (art.toLowerCase() === 'a' && vowel) add('Article', m.index, art, art === 'A' ? 'An' : 'an', `Use “an” before “${word}”`);
+        else if (art.toLowerCase() === 'an' && !vowel) add('Article', m.index, art, art === 'An' ? 'A' : 'a', `Use “a” before “${word}”`);
+      });
+
+      scan(text, /\b([A-Za-z]+)['’](t|re|s|m|ve|ll|d)\b/g, m => {
+        const key = (m[1] + "'" + m[2]).toLowerCase();
+        let rep;
+        if (key in CONTRACTIONS) rep = CONTRACTIONS[key];
+        else if (m[2].toLowerCase() === 'll') rep = m[1] + ' will';
+        else return;
+        if (rep === null) add('Contraction', m.index, m[0], null, `Write it out in full (“${m[1].toLowerCase()} is” or “${m[1].toLowerCase()} has”)`);
+        else add('Contraction', m.index, m[0], matchCase(m[0], rep), 'Avoid contractions in academic writing', true);
+      });
+
+      for (const [re, rep] of WORDY) scan(text, re, m => add('Wordiness', m.index, m[0], matchCase(m[0], rep), `Shorter: “${rep}”`, true));
+      scan(text, /\b(?:it is|it['’]s) (?:important|worth) (?:to note|noting|mentioning) that\s+([A-Za-z])/gi, m =>
+        add('Wordiness', m.index, m[0], /^I/.test(m[0]) ? m[1].toUpperCase() : m[1], 'Cut this phrase — just make the point', true));
+
+      for (const [re, note] of INFORMAL) scan(text, re, m => add('Informal', m.index, m[0], null, note));
+
+      const fp = [];
+      scan(text, /\b(?:I|[Mm]y|[Mm]e|[Ww]e|[Oo]ur|[Uu]s)\b/g, m => {
+        if (m[0] === 'I' && ROMAN_CONTEXT.test(text.slice(Math.max(0, m.index - 12), m.index))) return;
+        fp.push(m);
+      });
+      if (fp.length) add('Person', fp[0].index, fp[0][0], null, `${fp.length} first-person word${fp.length > 1 ? 's' : ''} (I, we, my, our…). Many project guidelines prefer third person (“the researcher”) — ignore this if yours allows first person.`);
+
+      for (const s of splitSentences(text)) {
+        const n = tokenize(s.text).length;
+        if (n > 40) add('Clarity', s.start, s.text, null, `${n}-word sentence — consider splitting it`);
+      }
+
+      issues.sort((a, b) => a.index - b.index);
+      return { issues, passive: (text.match(PASSIVE) || []).length };
+    }
+
+    function runGrammar(quiet = false) {
+      const text = editor.value;
+      if (!text.trim()) return toast('Enter some text first', true);
+      const { issues, passive } = analyzeGrammar(text);
+      state.grammar = { text, issues, passive };
+      const safeN = issues.filter(i => i.safe && i.replacement !== null).length;
+      $('g-count').textContent = issues.length;
+      $('g-safe').textContent = safeN;
+      $('g-passive').textContent = passive;
+      $('btn-fix-safe').textContent = `Apply ${safeN} safe fix${safeN === 1 ? '' : 'es'}`;
+      safeN ? show($('btn-fix-safe')) : hide($('btn-fix-safe'));
+
+      const shown = issues.slice(0, 80);
+      $('grammar-list').innerHTML = issues.length === 0
+        ? '<p class="text-emerald-600 font-medium text-sm">No issues found by these checks.</p>'
+        : shown.map((iss, i) => {
+            const vis = iss.original.trim() ? iss.original : iss.original.replace(/ /g, '␣');
+            const ctx = iss.length > 80
+              ? `<mark class="hl-issue">${esc(trunc(iss.original, 110))}</mark>`
+              : `…${esc(text.slice(Math.max(0, iss.index - 35), iss.index).replace(/\s+/g, ' '))}<mark class="hl-issue">${esc(vis)}</mark>${esc(text.slice(iss.index + iss.length, iss.index + iss.length + 35).replace(/\s+/g, ' '))}…`;
+            const fix = iss.replacement === null ? '' : iss.replacement.trim() === '' && iss.replacement !== ' ' ? 'Remove' : `Change to “${iss.replacement.trim() || '␣'}”`;
+            return `
+            <div class="border border-slate-200 rounded-xl p-3.5">
+              <div class="flex items-start justify-between gap-3">
+                <div class="min-w-0">
+                  <div class="text-[11px] font-semibold uppercase tracking-wide text-slate-500">${esc(iss.type)}${iss.safe && iss.replacement !== null ? ' <span class="text-emerald-600 normal-case tracking-normal font-medium">· safe</span>' : ''}</div>
+                  <div class="text-sm mt-1 text-slate-700 break-words">${ctx}</div>
+                  <div class="text-sm mt-1 text-emerald-700">${esc(iss.note)}${fix ? ` <span class="text-slate-500">(${esc(fix)})</span>` : ''}</div>
+                </div>
+                <div class="flex flex-col gap-1.5 shrink-0">
+                  ${iss.replacement !== null ? `<button data-i="${i}" data-act="apply" class="text-xs px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg">Apply</button>` : ''}
+                  <button data-i="${i}" data-act="find" class="text-xs px-2.5 py-1 bg-slate-100 hover:bg-slate-200 rounded-lg">Find</button>
+                </div>
+              </div>
+            </div>`;
+          }).join('') + (issues.length > shown.length ? `<p class="text-xs text-slate-400">Showing first ${shown.length} of ${issues.length}. Apply fixes and re-run to see more.</p>` : '');
+
+      hide($('grammar-empty')); show($('grammar-results'));
+      markRan();
+      if (!quiet) saveHistory();
+    }
+    $('btn-run-grammar').addEventListener('click', () => runGrammar());
+
+    $('grammar-list').addEventListener('click', e => {
+      const btn = e.target.closest('button[data-i]'); if (!btn || !state.grammar) return;
+      const iss = state.grammar.issues[+btn.dataset.i]; if (!iss) return;
+      const t = editor.value;
+      if (t.slice(iss.index, iss.index + iss.length) !== iss.original) { toast('Your draft changed — refreshing suggestions', true); return runGrammar(true); }
+      if (btn.dataset.act === 'find') return locate(iss.index, iss.index + iss.length);
+      setText(t.slice(0, iss.index) + iss.replacement + t.slice(iss.index + iss.length));
+      runGrammar(true);
+      toast('Fixed');
+    });
+
+    $('btn-fix-safe').addEventListener('click', () => {
+      const g = state.grammar; if (!g) return;
+      let t = editor.value;
+      if (t !== g.text) { toast('Your draft changed — refreshing suggestions', true); return runGrammar(true); }
+      const list = g.issues.filter(i => i.safe && i.replacement !== null).sort((a, b) => b.index - a.index);
+      let lastStart = Infinity, n = 0;
+      for (const i of list) {
+        if (i.index + i.length > lastStart) continue;
+        t = t.slice(0, i.index) + i.replacement + t.slice(i.index + i.length);
+        lastStart = i.index; n++;
+      }
+      setText(t);
+      runGrammar(true);
+      toast(`Applied ${n} fix${n === 1 ? '' : 'es'}`);
+    });
+
+    // ================= History =================
+    function saveHistory() {
+      const text = editor.value.trim();
+      if (countWords(text) < 15) return;
+      let list = store.get('sc_history_v2', []);
+      if (!Array.isArray(list)) list = [];
+      const entry = {
+        id: Date.now(), date: new Date().toISOString(), text, words: countWords(text),
+        overlap: state.overlap && state.overlap.text.trim() === text ? state.overlap.pct : null,
+        issues: state.grammar && state.grammar.text.trim() === text ? state.grammar.issues.length : null
+      };
+      if (list[0] && list[0].text === text) {
+        list[0] = { ...list[0], ...entry, id: list[0].id,
+          overlap: entry.overlap ?? list[0].overlap, issues: entry.issues ?? list[0].issues };
+      } else list.unshift(entry);
+      store.set('sc_history_v2', list.slice(0, 10));
+    }
+    function openHistory() {
+      let list = store.get('sc_history_v2', []);
+      if (!Array.isArray(list)) list = [];
+      const box = $('history-list');
+      box.innerHTML = list.length ? list.map(item => `
+        <button data-id="${item.id}" class="history-item w-full text-left p-3 rounded-xl border border-slate-200 hover:bg-slate-50">
+          <div class="text-sm font-medium text-slate-800 truncate">${esc(trunc(item.text.replace(/\s+/g, ' '), 100))}</div>
+          <div class="text-xs text-slate-500 mt-1 flex flex-wrap gap-x-3">
+            <span>${item.words} words</span>
+            ${item.overlap != null ? `<span>Overlap ${item.overlap}%</span>` : ''}
+            ${item.issues != null ? `<span>${item.issues} suggestions</span>` : ''}
+            <span>${esc(new Date(item.date).toLocaleDateString())}</span>
+          </div>
+        </button>`).join('') : '<p class="text-sm text-slate-400">No history yet.</p>';
+      show($('history-modal'));
+    }
+    $('history-list').addEventListener('click', e => {
+      const el = e.target.closest('.history-item'); if (!el) return;
+      const item = (store.get('sc_history_v2', []) || []).find(x => x.id === Number(el.dataset.id));
+      if (!item) return;
+      setText(item.text);
+      if (state.ranSinceEdit) show($('stale-note'));
+      hide($('history-modal'));
+      toast('Draft restored');
+    });
+    $('btn-history').addEventListener('click', openHistory);
+    $('history-close').addEventListener('click', () => hide($('history-modal')));
+    $('history-backdrop').addEventListener('click', () => hide($('history-modal')));
+    $('history-clear').addEventListener('click', () => { store.del('sc_history_v2'); openHistory(); toast('History cleared'); });
+    document.addEventListener('keydown', e => { if (e.key === 'Escape') hide($('history-modal')); });
+
+    // ================= Export =================
+    const DISCLAIMER = 'Overlap was checked only against sources the writer supplied. Web Scan covers published web text, not other students\' work. AI Signals results are signals, not proof of authorship.';
+    function current(r) { return r && r.text === editor.value ? r : null; }
+
+    function reportHTML() {
+      const o = current(state.overlap), s = current(state.style), g = current(state.grammar);
+      const h2 = t => `<h2 style="font-size:15px;font-weight:700;margin:22px 0 8px">${t}</h2>`;
+      const p = t => `<p style="font-size:12.5px;color:#334155;margin:0 0 6px;line-height:1.55">${t}</p>`;
+      let html = `<div style="padding:28px;font-family:Inter,Arial,sans-serif;color:#0f172a;width:700px">`;
+      html += `<h1 style="font-size:22px;font-weight:800;margin:0 0 4px">ScholarCheck Report</h1>`;
+      html += `<p style="color:#64748b;font-size:12px;margin:0 0 6px">${esc(new Date().toLocaleString())} · ${state.words} words</p>`;
+      html += h2('Source overlap');
+      if (o) {
+        html += p(`<strong>${o.pct}%</strong> of words (${o.covered} of ${o.counted}${o.quotesIgnored ? ', excluding quoted text' : ''}) appear in runs of ${NGRAM}+ words copied from the sources provided.`);
+        if (o.passages.length) html += '<ol style="padding-left:18px;font-size:12px;color:#334155;margin:6px 0">' + o.passages.slice(0, 15).map(x =>
+          `<li style="margin-bottom:6px">“${esc(trunc(x.text, 220))}” <span style="color:#64748b">— ${x.words} words, ${esc(x.sources.join(', '))}</span></li>`).join('') + '</ol>';
+      } else html += p('Not run on the current draft.');
+      html += h2('Style & readability');
+      html += s ? p(`${s.sentences} sentences · average ${s.avg} words · reading ease ${s.ease}/100 (${esc(s.easeLabel)}) · passive ${s.passivePct}%`) +
+        s.findings.map(f => p(`• <strong>${esc(f.title)}</strong> — ${esc(f.detail)}`)).join('') : p('Not run on the current draft.');
+      html += h2('Grammar & clarity');
+      if (g) {
+        const byType = {};
+        g.issues.forEach(i => { byType[i.type] = (byType[i.type] || 0) + 1; });
+        html += p(`${g.issues.length} suggestion${g.issues.length === 1 ? '' : 's'}` + (g.issues.length ? ': ' + Object.entries(byType).map(([k, v]) => `${esc(k)} ${v}`).join(', ') : '') + ` · passive voice ${g.passive}`);
+      } else html += p('Not run on the current draft.');
+      const w = current(state.web), ai = current(state.ai);
+      html += h2('Web scan');
+      if (w && !w.failed) {
+        html += p(`${w.hits.length} of ${w.checked} long sentences matched published text online.`);
+        if (w.hits.length) html += '<ol style="padding-left:18px;font-size:12px;color:#334155;margin:6px 0">' + w.hits.map(x => `<li style="margin-bottom:6px">“${esc(trunc(x.text, 200))}” <span style="color:#64748b">— ${esc(x.title)}</span></li>`).join('') + '</ol>';
+      } else html += p('Not run on the current draft.');
+      html += h2('AI writing signals');
+      html += ai ? p(`${esc(ai.band)} — ${ai.flagged} of ${ai.sentences} sentences contain stock phrases or transition openers. Signals only, not proof.`) : p('Not run on the current draft.');
+      html += h2(`References (${state.refs.length})`);
+      html += state.refs.length ? sortedRefs().map((x, n) => p((state.citeStyle === 'vancouver' ? (n + 1) + '. ' : '') + esc(fmt(x.r)))).join('') : p('None added.');
+      html += `<p style="font-size:11px;color:#94a3b8;margin-top:24px;line-height:1.5">${DISCLAIMER}</p></div>`;
+      return html;
+    }
+
+    $('btn-export-pdf').addEventListener('click', () => {
+      if (typeof html2pdf === 'undefined') return toast('PDF export failed to load — try Markdown', true);
+      if (!editor.value.trim()) return toast('Add your draft first', true);
+      html2pdf().set({
+        margin: 10, filename: 'ScholarCheck_Report.pdf',
+        html2canvas: { scale: 2 }, jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' },
+        pagebreak: { mode: ['css', 'legacy'] }
+      }).from(reportHTML()).save()
+        .then(() => toast('PDF downloaded'))
+        .catch(() => toast('PDF export failed', true));
+    });
+
+    $('btn-export-md').addEventListener('click', () => {
+      if (!editor.value.trim()) return toast('Add your draft first', true);
+      const o = current(state.overlap), s = current(state.style), g = current(state.grammar);
+      let md = `# ScholarCheck Report\n\n**Date:** ${new Date().toLocaleString()}  \n**Words:** ${state.words}\n\n## Source overlap\n`;
+      md += o ? `${o.pct}% of words (${o.covered} of ${o.counted}${o.quotesIgnored ? ', excluding quoted text' : ''}) appear in runs of ${NGRAM}+ words copied from the sources provided.\n\n` +
+        o.passages.slice(0, 15).map((x, i) => `${i + 1}. "${trunc(x.text, 220)}" — ${x.words} words, ${x.sources.join(', ')}`).join('\n') + '\n' : '_Not run on the current draft._\n';
+      md += '\n## Style & readability\n';
+      md += s ? `${s.sentences} sentences · average ${s.avg} words · reading ease ${s.ease}/100 (${s.easeLabel}) · passive ${s.passivePct}%\n\n` + s.findings.map(f => `- **${f.title}** — ${f.detail}`).join('\n') + '\n' : '_Not run on the current draft._\n';
+      md += '\n## Grammar & clarity\n';
+      md += g ? `${g.issues.length} suggestions · passive voice ${g.passive}\n` : '_Not run on the current draft._\n';
+      const w = current(state.web), ai = current(state.ai);
+      md += '\n## Web scan\n';
+      md += w && !w.failed ? `${w.hits.length} of ${w.checked} long sentences matched published text online.\n` + w.hits.map((x, i) => `${i + 1}. "${trunc(x.text, 200)}" — ${x.title}${x.url ? ' (' + x.url + ')' : ''}`).join('\n') + '\n' : '_Not run on the current draft._\n';
+      md += '\n## AI writing signals\n';
+      md += ai ? `${ai.band} — ${ai.flagged} of ${ai.sentences} sentences contain stock phrases or transition openers. Signals only, not proof.\n` : '_Not run on the current draft._\n';
+      md += `\n## References (${state.refs.length})\n`;
+      md += state.refs.length ? refListText() + '\n' : '_None added._\n';
+      md += `\n---\n*${DISCLAIMER}*\n`;
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([md], { type: 'text/markdown' }));
+      a.download = 'ScholarCheck_Report.md';
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+      toast('Markdown exported');
+    });
+
+    // ================= Run All =================
+    function applySafeFixes(text) {
+      let total = 0;
+      for (let pass = 0; pass < 5; pass++) {
+        const list = analyzeGrammar(text).issues.filter(i => i.safe && i.replacement !== null).sort((a, b) => b.index - a.index);
+        if (!list.length) break;
+        let last = Infinity;
+        for (const i of list) {
+          if (i.index + i.length > last) continue;
+          text = text.slice(0, i.index) + i.replacement + text.slice(i.index + i.length);
+          last = i.index; total++;
+        }
+      }
+      return { text, n: total };
+    }
+    function goTab(tab) {
+      document.querySelector(`.tab-btn[data-tab="${tab}"]`).click();
+      document.querySelector('.tab-btn.tab-active').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+
+    async function runAll() {
+      const orig = editor.value;
+      if (countWords(orig) < 30) return toast('Enter at least 30 words first', true);
+      hide($('all-results')); show($('all-loading'));
+      await new Promise(r => setTimeout(r, 60));
+      const { text, n } = applySafeFixes(orig);
+      state.allOriginal = n ? orig : null;
+      setText(text);
+      const hasSrc = state.sources.some(s => s.text.trim());
+      if (hasSrc) runOverlap();
+      runStyle();
+      runGrammar(true);
+      runAi(true);
+      $('all-loading').querySelector('span').textContent = 'Scanning the web…';
+      try { await runWeb(true); } catch (e) { state.web = { text: editor.value, failed: true }; }
+      $('all-loading').querySelector('span').textContent = 'Checking and fixing…';
+      showPlainEditor();
+      saveHistory();
+      renderReadiness(n, hasSrc);
+      hide($('all-loading')); show($('all-results'));
+      n ? show($('btn-undo-all')) : hide($('btn-undo-all'));
+    }
+
+    function renderReadiness(fixed, hasSrc) {
+      const o = current(state.overlap), s = current(state.style), g = current(state.grammar);
+      const items = [];
+      if (!hasSrc || !o) items.push({ st: 'skip', title: 'Source overlap not checked', detail: 'Add the articles or textbook pages you used in the Source Overlap tab, then run again.', tab: 'overlap', btn: 'Add sources' });
+      else if (o.pct === 0) items.push({ st: 'good', title: 'No copied passages from your sources', detail: 'Only checked against the sources you added.' });
+      else items.push({ st: o.pct < 10 ? 'warn' : 'bad', title: `${o.passages.length} copied passage${o.passages.length > 1 ? 's' : ''} (${o.pct}% of words)`, detail: 'Rewrite these in your own words, or quote and cite them. This has to be done by you — an automatic rewrite could change your meaning.', tab: 'overlap', btn: 'Review' });
+      if (g) {
+        const left = g.issues.filter(i => i.type !== 'Person');
+        const person = g.issues.find(i => i.type === 'Person');
+        if (!left.length) items.push({ st: 'good', title: 'No grammar suggestions left', detail: 'Rule-based checks only — still proofread once yourself.' });
+        else items.push({ st: 'warn', title: `${left.length} grammar suggestion${left.length > 1 ? 's' : ''} need your decision`, detail: 'These couldn\'t be fixed automatically because the right fix depends on what you mean (e.g. “it\'s”, informal words, sentence starts).', tab: 'grammar', btn: 'Review' });
+        if (person) items.push({ st: 'skip', title: 'First-person words found', detail: person.note, tab: 'grammar', btn: 'Review' });
+      }
+      if (s) {
+        if (s.longCount) items.push({ st: 'warn', title: `${s.longCount} long sentence${s.longCount > 1 ? 's' : ''} (35+ words)`, detail: 'Consider splitting them for readability.', tab: 'style', btn: 'Review' });
+        s.findings.filter(f => f.level !== 'good' && !/long sentence/.test(f.title)).forEach(f => items.push({ st: 'skip', title: f.title, detail: f.detail, tab: 'style', btn: 'Review' }));
+        if (!s.longCount && s.findings.every(f => f.level === 'good')) items.push({ st: 'good', title: 'Style and readability look fine', detail: `Reading ease ${s.ease}/100 · average sentence ${s.avg} words.` });
+      }
+      const w = current(state.web), ai = current(state.ai);
+      if (w && w.failed) items.push({ st: 'skip', title: 'Web scan couldn\'t run', detail: 'Check your connection and try the Web Scan tab again.', tab: 'web', btn: 'Retry' });
+      else if (w && w.hits.length) items.push({ st: 'bad', title: `${w.hits.length} sentence${w.hits.length > 1 ? 's' : ''} match published text online`, detail: 'Rewrite them in your own words, or quote and cite the source.', tab: 'web', btn: 'Review' });
+      else if (w) items.push({ st: 'good', title: 'No web matches for your longest sentences', detail: `${w.checked} sentences checked. Not a guarantee — other students' work and paywalled text aren't searched.` });
+      if (ai) items.push({ st: 'skip', title: `AI writing signals: ${ai.band.toLowerCase()}`, detail: 'Hints only, never proof. Stock phrases can be swapped in the Rewrite tab if you want.', tab: 'ai', btn: 'View' });
+      if (!state.refs.length) items.push({ st: 'skip', title: 'Reference list is empty', detail: 'Optional: use Find Sources to format your references.', tab: 'sources', btn: 'Find sources' });
+
+      const needs = items.filter(i => i.st === 'warn' || i.st === 'bad').length;
+      const verdict = $('all-verdict');
+      const copyChecked = (hasSrc && o) || (w && !w.failed);
+      if (!copyChecked) { verdict.textContent = needs ? `${needs} to fix · copying not checked` : 'Copying not checked yet'; verdict.className = 'px-3 py-1.5 rounded-full text-sm font-semibold bg-slate-200/80 text-slate-700'; }
+      else if (!needs) { verdict.textContent = '✓ Looks ready to submit'; verdict.className = 'px-3 py-1.5 rounded-full text-sm font-semibold bg-emerald-100 text-emerald-800'; }
+      else { verdict.textContent = `Almost there — ${needs} thing${needs > 1 ? 's' : ''} to fix`; verdict.className = 'px-3 py-1.5 rounded-full text-sm font-semibold bg-amber-100 text-amber-800'; }
+      $('all-fixed').textContent = fixed ? `${fixed} safe fix${fixed > 1 ? 'es' : ''} applied automatically` : 'No automatic fixes were needed';
+
+      const icon = { good: '✓', warn: '!', bad: '✕', skip: 'i' };
+      const iconCls = { good: 'bg-emerald-500', warn: 'bg-amber-500', bad: 'bg-rose-500', skip: 'bg-slate-400' };
+      $('all-items').innerHTML = items.map((it, k) => `
+        <div class="ready-${it.st} border rounded-xl p-3 flex gap-3 items-start">
+          <span class="w-6 h-6 rounded-full ${iconCls[it.st]} text-white text-xs font-bold flex items-center justify-center shrink-0">${icon[it.st]}</span>
+          <div class="flex-1 min-w-0">
+            <div class="text-sm font-semibold text-slate-900">${esc(it.title)}</div>
+            <div class="text-xs text-slate-600 mt-0.5">${esc(it.detail)}</div>
+          </div>
+          ${it.tab ? `<button data-tab-go="${it.tab}" class="text-xs px-2.5 py-1 bg-white/80 border border-slate-200 hover:bg-white rounded-lg shrink-0">${esc(it.btn)}</button>` : ''}
+        </div>`).join('');
+    }
+    $('btn-run-all').addEventListener('click', runAll);
+    $('all-items').addEventListener('click', e => { const b = e.target.closest('[data-tab-go]'); if (b) goTab(b.dataset.tabGo); });
+    $('btn-undo-all').addEventListener('click', () => {
+      if (state.allOriginal == null) return;
+      setText(state.allOriginal); state.allOriginal = null;
+      hide($('all-results')); show($('stale-note'));
+      toast('Auto-fixes undone');
+    });
+    function download(name, content, type) {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([content], { type }));
+      a.download = name; a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    }
+    $('btn-dl-txt').addEventListener('click', () => { download('ScholarCheck_Draft.txt', editor.value, 'text/plain;charset=utf-8'); toast('Draft downloaded'); });
+    $('btn-dl-doc').addEventListener('click', () => {
+      const paras = editor.value.split(/\n\s*\n/).map(p => `<p>${esc(p.trim()).replace(/\n/g, '<br>')}</p>`).join('');
+      const html = `<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w="urn:schemas-microsoft-com:office:word" xmlns="http://www.w3.org/TR/REC-html40"><head><meta charset="utf-8"><title>Draft</title><style>body{font-family:'Times New Roman',serif;font-size:12pt;line-height:1.5}p{margin:0 0 12pt;text-align:justify}</style></head><body>${paras}</body></html>`;
+      download('ScholarCheck_Draft.doc', '\ufeff' + html, 'application/msword');
+      toast('Word draft downloaded');
+    });
+    $('btn-copy-draft').addEventListener('click', () => copyText(editor.value, 'Draft copied'));
+
+    // ================= Backend (optional) =================
+    const API_BASE = 'https://scholarcheck-server.onrender.com';
+    $('how-toggle').addEventListener('click', () => { const d = $('how-detail'); d.classList.toggle('hidden'); $('how-toggle').textContent = d.classList.contains('hidden') ? 'Show details' : 'Simple view'; });
+    document.addEventListener('click', async e => {
+      const b = e.target.closest('.pr-btn'), u = e.target.closest('.pr-use');
+      if (u) {
+        const out = u.closest('.pr-out'), o = out._opts[+u.dataset.k], t = editor.value, at = t.indexOf(out.dataset.orig);
+        if (at < 0) return toast('Your draft changed. Run the check again.', true);
+        setText(t.slice(0, at) + o + t.slice(at + out.dataset.orig.length)); out.innerHTML = '<p class="text-xs text-emerald-700 mt-2">Replaced in your draft. Remember to add your citation.</p>'; return;
+      }
+      if (!b) return;
+      const text = b.dataset.src === 'ov' ? state.overlap?.passages[+b.dataset.i]?.text : state.web?.hits[+b.dataset.i]?.text;
+      const out = b.closest('.border').querySelector('.pr-out');
+      if (!text || !out) return;
+      b.disabled = true; out.innerHTML = '<p class="text-xs text-slate-500 mt-2">Rewriting…</p>';
+      try {
+        const r = await api('/api/paraphrase', { text: text.slice(0, 1500) });
+        out._opts = r.options; out.dataset.orig = text;
+        out.innerHTML = r.options.map((o, k) => `<div class="mt-2 p-2.5 bg-emerald-50 border border-emerald-200 rounded-lg text-sm"><div>${esc(o)}</div><button data-k="${k}" class="pr-use mt-1.5 text-xs px-2.5 py-1 bg-slate-900 text-white rounded-lg">Use this</button></div>`).join('') + '<p class="text-[11px] text-slate-500 mt-2">Still cite the source: rewording an idea does not make it yours.</p>';
+      } catch (err) { out.innerHTML = ''; toast(err.message, true); } finally { b.disabled = false; }
+    });
+    // Free Render servers sleep when idle and take up to a minute to wake.
+    let serverAwake = false;
+    function wakeServer() {
+      if (!API_BASE) return;
+      fetch(API_BASE + '/', { mode: 'no-cors', cache: 'no-store' }).then(() => { serverAwake = true; }).catch(() => {});
+    }
+    async function api(path, body, statusEl) {
+      const ctrl = new AbortController();
+      const kill = setTimeout(() => ctrl.abort(), 90000);
+      const slow = setTimeout(() => { if (statusEl) statusEl.textContent = 'Waking up the free server — this can take up to a minute the first time…'; }, 5000);
+      try {
+        const r = await fetch(API_BASE + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: ctrl.signal });
+        if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'Server error ' + r.status);
+        serverAwake = true;
+        return await r.json();
+      } catch (e) {
+        if (e.name === 'AbortError') throw new Error('The server took too long to respond. Try again in a minute.');
+        if (e instanceof TypeError) throw new Error('Couldn\'t reach the server. Check your connection.');
+        throw e;
+      } finally { clearTimeout(kill); clearTimeout(slow); }
+    }
+    function safeUrl(u) { return /^https?:\/\//i.test(String(u || '')) ? String(u) : ''; }
+
+    // ================= AI Signals =================
+    const AI_PHRASES = ['delve','tapestry','testament to','crucial role','vital role','pivotal','multifaceted','landscape of',"in today's",'it is important to note','it is worth noting','underscore','intricate','realm of','foster','leverag','holistic','seamless','shed light','myriad','embark','cutting-edge','ever-evolving','paramount','navigate the'];
+    function runAi(quiet = false) {
+      const text = editor.value, words = tokenize(text);
+      if (words.length < 80) return quiet ? null : toast('AI signals need at least 80 words', true);
+      const sents = splitSentences(text).filter(s => tokenize(s.text).length >= 3);
+      const lens = sents.map(s => tokenize(s.text).length), n = lens.length || 1, avg = lens.reduce((a, b) => a + b, 0) / n;
+      const cv = Math.sqrt(lens.reduce((a, b) => a + (b - avg) ** 2, 0) / n) / avg;
+      const low = text.toLowerCase();
+      const dens = AI_PHRASES.reduce((a, p) => a + low.split(p).length - 1, 0) / words.length * 100;
+      const flagged = sents.filter(s => { const l = s.text.toLowerCase(); return AI_PHRASES.some(p => l.includes(p)) || TRANSITIONS.some(t => l.startsWith(t)); });
+      const tShare = sents.filter(s => TRANSITIONS.some(t => s.text.toLowerCase().startsWith(t))).length / n;
+      let pts = (cv < 0.3 ? 35 : cv < 0.45 ? 18 : 0) + (dens > 1.5 ? 35 : dens > 0.6 ? 18 : 0) + (tShare > 0.3 ? 15 : tShare > 0.15 ? 8 : 0);
+      const score = Math.round(pts / 85 * 100);
+      const band = score < 30 ? ['Few signals', 'bg-emerald-50 border-emerald-200 text-emerald-900'] : score < 60 ? ['Some signals', 'bg-amber-50 border-amber-200 text-amber-900'] : ['Many signals', 'bg-rose-50 border-rose-200 text-rose-900'];
+      const m = (l, v, sub) => `<div class="bg-slate-50 rounded-xl p-3 text-center"><div class="text-lg font-bold">${v}</div><div class="text-xs text-slate-500">${l}</div><div class="text-[11px] text-slate-400">${sub}</div></div>`;
+      state.ai = { text, band: band[0], flagged: flagged.length, sentences: n };
+      $('ai-results').innerHTML = `<div class="p-3 rounded-xl border ${band[1]} mb-4"><div class="font-semibold">${band[0]}</div><div class="text-xs mt-0.5 opacity-80">${flagged.length} of ${n} sentences contain a stock phrase or start with a transition word.</div></div>
+        <div class="grid grid-cols-3 gap-3 mb-4">${m('Rhythm variety', cv.toFixed(2), cv < 0.45 ? 'very even' : 'varied')}${m('Stock phrases', dens.toFixed(1), 'per 100 words')}${m('Transition openers', Math.round(tShare * 100) + '%', 'of sentences')}</div>
+        <p class="text-sm text-slate-600">${flagged.length} sentence${flagged.length === 1 ? '' : 's'} highlighted in your draft. Uneven rhythm, few stock phrases and varied openings are normal in human writing.</p>`;
+      flagged.length ? showHighlight(highlightRanges(text, flagged.map(s => ({ start: s.start, end: s.end, cls: 'hl-ai', title: 'Stock phrase or transition opener' })))) : showPlainEditor();
+      hide($('ai-empty')); markRan(); if (!quiet) saveHistory();
+    }
+    $('btn-run-ai').addEventListener('click', () => runAi());
+
+    // ================= Web Scan =================
+    async function runWeb(quiet = false) {
+      const text = editor.value;
+      if (tokenize(text).length < 40) return quiet ? null : toast('Enter at least 40 words', true);
+      const q = quotedRanges(text);
+      const sents = splitSentences(text).filter(s => tokenize(s.text).length >= 12 && !q.some(([a, b]) => s.start > a && s.start < b)).sort((a, b) => b.text.length - a.text.length).slice(0, 8);
+      if (!sents.length) { state.web = null; return quiet ? null : toast('No sentences long enough to scan', true); }
+      hide($('web-empty')); $('web-results').innerHTML = ''; $('web-status').textContent = 'Scanning…'; show($('web-loading'));
+      const hits = []; let failed = 0;
+      let viaApi = false;
+      if (API_BASE) { try { const r = await api('/api/plagiarism', { sentences: sents.map(s => s.text) }, $('web-status')); (r.results || []).forEach(x => x.match && sents[x.i] && hits.push({ s: sents[x.i], title: String(x.match.title || 'Untitled source'), url: safeUrl(x.match.url) })); viaApi = true; } catch (e) { toast(e.message + ' Using the basic scan instead.', true); } }
+      for (let k = 0; !viaApi && k < sents.length; k++) {
+        const s = sents[k]; $('web-status').textContent = `Checking sentence ${k + 1} of ${sents.length}…`;
+        const kw = keywords(s.text).slice(0, 8).join(' '); if (!kw) continue;
+        const t = tokenize(s.text).map(x => x.w), mine = new Set();
+        for (let i = 0; i + 5 <= t.length; i++) mine.add(t.slice(i, i + 5).join(' '));
+        const cands = [];
+        const [wk, oa] = await Promise.allSettled([
+          fetchJSON('https://en.wikipedia.org/w/api.php?action=query&generator=search&gsrlimit=4&prop=extracts&exintro=1&explaintext=1&exlimit=max&format=json&origin=*&gsrsearch=' + encodeURIComponent(kw)),
+          fetchJSON('https://api.openalex.org/works?per-page=5&select=title,doi,abstract_inverted_index&search=' + encodeURIComponent(kw))]);
+        if (wk.status === 'fulfilled') Object.values(wk.value.query?.pages || {}).forEach(p => cands.push({ title: p.title + ' (Wikipedia)', url: 'https://en.wikipedia.org/wiki/' + encodeURIComponent(p.title.replace(/ /g, '_')), text: p.extract || '' })); else failed++;
+        if (oa.status === 'fulfilled') (oa.value.results || []).forEach(w => { const ix = w.abstract_inverted_index; if (!ix) return; const arr = []; for (const key in ix) ix[key].forEach(p => arr[p] = key); cands.push({ title: w.title || 'Untitled paper', url: w.doi || '', text: arr.join(' ') }); }); else failed++;
+        let best = null;
+        for (const c of cands) {
+          const ct = tokenize(c.text).map(x => x.w); let shared = 0;
+          for (let i = 0; i + 5 <= ct.length; i++) if (mine.has(ct.slice(i, i + 5).join(' '))) shared++;
+          if (shared >= 2 && (!best || shared > best.shared)) best = { ...c, shared };
+        }
+        if (best) hits.push({ s, ...best });
+      }
+      hide($('web-loading'));
+      if (!viaApi && failed >= sents.length * 2) { state.web = { text, failed: true }; $('web-results').innerHTML = '<p class="text-sm text-rose-600">Could not reach the server, Wikipedia or OpenAlex. Check your connection.</p>'; return; }
+      state.web = { text, hits: hits.map(h => ({ text: h.s.text, title: h.title, url: safeUrl(h.url) })), checked: sents.length, viaApi };
+      $('web-results').innerHTML = `<p class="text-sm text-slate-700 mb-3"><strong>${hits.length}</strong> of ${sents.length} sentences checked closely match published text. ${viaApi ? 'The wider web was searched' : 'Only Wikipedia and OpenAlex abstracts were searched'}, so a clean result is not a guarantee.</p>` +
+        hits.map((h, i) => `<div class="border border-slate-200 rounded-xl p-3.5 mb-2"><div class="text-sm"><mark class="hl-copy">${esc(trunc(h.s.text, 260))}</mark></div><button data-src="web" data-i="${i}" class="pr-btn mt-2 text-xs px-2.5 py-1 bg-emerald-600 text-white rounded-lg">Rewrite</button><div class="pr-out"></div><div class="text-xs text-slate-500 mt-2">Matches: ${safeUrl(h.url) ? `<a class="text-sky-600 underline" target="_blank" rel="noopener" href="${esc(safeUrl(h.url))}">${esc(trunc(h.title, 90))}</a>` : esc(h.title)}</div></div>`).join('');
+      hits.length ? showHighlight(highlightRanges(text, hits.map(h => ({ start: h.s.start, end: h.s.end, cls: 'hl-copy', title: 'Matches ' + h.title })))) : showPlainEditor();
+      markRan(); if (!quiet) saveHistory();
+    }
+    $('btn-run-web').addEventListener('click', () => runWeb());
+
+    // ================= Rewrite & Polish =================
+    const STOCK = [[/\bdelves into\b/gi, 'examines'], [/\bdelve into\b/gi, 'examine'], [/\bplays a (?:crucial|vital|pivotal) role\b/gi, 'plays an important role'], [/\bplay a (?:crucial|vital|pivotal) role\b/gi, 'play an important role'], [/\bplayed a (?:crucial|vital|pivotal) role\b/gi, 'played an important role'], [/\ba myriad of\b/gi, 'many'], [/\bshed(?:s|ding)? light on\b/gi, 'clarify'], [/\bleverages\b/gi, 'uses'], [/\bleveraging\b/gi, 'using'], [/\bleverage\b/gi, 'use'], [/\bunderscores\b/gi, 'highlights'], [/\bunderscore\b/gi, 'highlight'], [/\ba crucial\b/gi, 'an important'], [/\bcrucial\b/gi, 'important'], [/\bpivotal\b/gi, 'key'], [/\bmultifaceted\b/gi, 'complex'], [/\bin today's (?:fast-paced |modern )?world\b/gi, 'today'], [/(?<=^|[.!?]["”’)]?\s+)Furthermore,/gm, 'Also,'], [/(?<=^|[.!?]["”’)]?\s+)Moreover,/gm, 'In addition,']];
+    function rewriteScan(text) {
+      const all = [];
+      for (const [re, r] of [...WORDY, ...STOCK]) scan(text, re, m => all.push({ index: m.index, length: m[0].length, original: m[0], replacement: matchCase(m[0], r) }));
+      all.sort((a, b) => a.index - b.index);
+      const out = []; let end = -1;
+      for (const o of all) if (o.index >= end) { out.push(o); end = o.index + o.length; }
+      return out;
+    }
+    let rwList = [];
+    function runRewrite() {
+      const text = editor.value;
+      if (tokenize(text).length < 20) return toast('Enter at least 20 words', true);
+      rwList = rewriteScan(text);
+      const longS = splitSentences(text).filter(s => tokenize(s.text).length > 35);
+      $('rewrite-results').innerHTML = (rwList.length ? rwList.map((o, i) => `<div class="flex items-center gap-3 border border-slate-200 rounded-xl p-3 mb-2 text-sm"><div class="flex-1"><span class="line-through text-slate-400">${esc(o.original)}</span> → <strong>${esc(o.replacement)}</strong></div><button data-rw="${i}" class="text-xs px-2.5 py-1 bg-slate-900 text-white rounded-lg">Apply</button></div>`).join('') : '<p class="text-sm text-emerald-700">No wordy or stock phrases found.</p>') +
+        (longS.length ? `<p class="text-sm text-amber-800 bg-amber-50 border border-amber-200 rounded-xl p-3 mt-3">${longS.length} sentence${longS.length > 1 ? 's are' : ' is'} over 35 words. Splitting them by hand will improve flow more than any automatic change.</p>` : '');
+      rwList.length ? show($('btn-rw-all')) : hide($('btn-rw-all'));
+      hide($('rewrite-empty')); markRan();
+    }
+    let rwFromAi = false;
+    function applyRw(list) {
+      let t = editor.value; const done = new Set();
+      for (const o of [...list].sort((a, b) => b.index - a.index)) if (o.index >= 0 && t.slice(o.index, o.index + o.length) === o.original) {
+        t = t.slice(0, o.index) + o.replacement + t.slice(o.index + o.length); done.add(o);
+      }
+      if (!done.size) toast('Your draft changed — run the suggestions again', true);
+      setText(t);
+      if (!rwFromAi) return runRewrite();
+      // shift remaining AI suggestions to their new positions
+      rwList = rwList.filter(o => !done.has(o)).map(o => {
+        const shift = [...done].filter(d => d.index < o.index).reduce((a, d) => a + d.replacement.length - d.length, 0);
+        return { ...o, index: o.index + shift };
+      });
+      renderAiSuggestions();
+    }
+    function renderAiSuggestions() {
+      $('rewrite-results').innerHTML = rwList.length ? rwList.map((o, i) => `<div class="flex items-center gap-3 border border-slate-200 rounded-xl p-3 mb-2 text-sm"><div class="flex-1 min-w-0 break-words"><span class="line-through text-slate-400">${esc(o.original)}</span> → <strong>${esc(o.replacement)}</strong>${o.reason ? `<div class="text-xs text-slate-500 mt-1">${esc(o.reason)}</div>` : ''}</div><button data-rw="${i}" class="text-xs px-2.5 py-1 bg-slate-900 text-white rounded-lg shrink-0">Apply</button></div>`).join('') : '<p class="text-sm text-emerald-700">No more AI suggestions.</p>';
+      rwList.length ? show($('btn-rw-all')) : hide($('btn-rw-all'));
+    }
+    $('btn-run-rewrite').addEventListener('click', () => { rwFromAi = false; runRewrite(); });
+    $('btn-ai-polish').addEventListener('click', async () => {
+      const text = editor.value;
+      if (!API_BASE) return toast('Set API_BASE to your server URL to use AI polish', true);
+      if (text.length < 40 || text.length > 8000) return toast('AI polish works on 40 to 8,000 characters', true);
+      hide($('rewrite-empty')); $('rewrite-results').innerHTML = ''; $('rewrite-status').textContent = 'Polishing…'; show($('rewrite-loading'));
+      try {
+        const r = await api('/api/polish', { text }, $('rewrite-status'));
+        const used = []; let missed = 0;
+        rwList = [];
+        for (const x of (r.suggestions || [])) {
+          const orig = String(x.original || ''), repl = String(x.replacement ?? '');
+          if (!orig || orig === repl) continue;
+          let from = 0, idx = -1;
+          while ((from = text.indexOf(orig, from)) !== -1) {
+            if (!used.some(([a, b]) => from < b && from + orig.length > a)) { idx = from; break; }
+            from++;
+          }
+          if (idx < 0) { missed++; continue; }
+          used.push([idx, idx + orig.length]);
+          rwList.push({ original: orig, replacement: repl, reason: String(x.reason || ''), index: idx, length: orig.length });
+        }
+        rwList.sort((a, b) => a.index - b.index);
+        if (missed) toast(`${missed} suggestion${missed > 1 ? 's' : ''} didn't match your text and ${missed > 1 ? 'were' : 'was'} skipped`, true);
+        rwFromAi = true;
+        renderAiSuggestions();
+      } catch (e) { toast(e.message, true); } finally { hide($('rewrite-loading')); }
+    });
+    $('btn-rw-all').addEventListener('click', () => {
+      const ok = rwList.filter(o => o.index >= 0);
+      if (!ok.length || !confirm(`Apply all ${ok.length} change${ok.length > 1 ? 's' : ''}? Read through them first — you can't undo this in one step.`)) return;
+      applyRw(ok); toast('Changes applied');
+    });
+    $('rewrite-results').addEventListener('click', e => { const b = e.target.closest('[data-rw]'); if (b) applyRw([rwList[+b.dataset.rw]]); });
+
+    // ================= Splash =================
+    (function splash() {
+      const el = $('splash');
+      let seen = false;
+      try { seen = sessionStorage.getItem('sc_splash') === '1'; sessionStorage.setItem('sc_splash', '1'); } catch (e) {}
+      const done = () => { el.classList.add('gone'); setTimeout(() => el.remove(), 600); };
+      if (seen) return el.remove();
+      el.addEventListener('click', done);
+      setTimeout(done, 1700);
+    })();
+
+    // ================= Init =================
+    $('cite-style').value = ['apa', 'mla', 'chicago', 'vancouver'].includes(state.citeStyle) ? state.citeStyle : 'apa';
+    state.citeStyle = $('cite-style').value;
+    renderSourceInputs();
+    renderRefs();
+    updateStats('');
+    wakeServer();
+    if (typeof pdfjsLib !== 'undefined') {
+      pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+    }
+  </script>
+</body>
+</html>
